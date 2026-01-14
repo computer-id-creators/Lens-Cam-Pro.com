@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>LESN CAM PRO</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap');
+        * { -webkit-tap-highlight-color: transparent; outline: none; box-sizing: border-box; }
+        body { background-color: #000; margin: 0; height: 100vh; overflow: hidden; display: flex; flex-direction: column; color: white; font-family: 'Inter', sans-serif; }
+        
+        .viewport { flex: 1; display: flex; align-items: center; justify-content: center; position: relative; padding: 10px; }
+        #camera-frame { position: relative; width: 100%; max-width: 420px; border-radius: 35px; overflow: hidden; background: #000; box-shadow: 0 0 60px rgba(0,0,0,1); border: 1px solid rgba(255,255,255,0.08); }
+        video, canvas { width: 100%; height: 100%; object-fit: cover; }
+
+        /* Grid Overlay */
+        .grid-overlay { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); pointer-events: none; z-index: 10; display: none; }
+        .grid-line-h { border-bottom: 0.5px solid rgba(255,255,255,0.3); width: 100%; height: 100%; }
+        .grid-line-v { border-right: 0.5px solid rgba(255,255,255,0.3); width: 100%; height: 100%; }
+
+        /* Focus Box */
+        #focus-box { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 70px; height: 70px; border: 1.5px solid #ffcc00; border-radius: 12px; opacity: 0; pointer-events: none; z-index: 20; }
+        @keyframes focusAnim { 0% { opacity: 0; scale: 1.3; } 20% { opacity: 1; scale: 1; } 80% { opacity: 1; } 100% { opacity: 0; } }
+        .focus-active { animation: focusAnim 0.8s ease-out forwards; }
+
+        /* Preview Overlay */
+        #preview-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.9); z-index: 1000; display: none; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
+        #preview-img { max-width: 90%; max-height: 70%; border-radius: 20px; border: 2px solid rgba(255,255,255,0.2); }
+
+        /* UI Elements */
+        .bottom-nav { padding: 30px 20px 60px; display: flex; flex-direction: column; align-items: center; gap: 30px; }
+        .controls-row { display: flex; width: 100%; max-width: 320px; align-items: center; justify-content: space-between; }
+        .mode-btn { width: 58px; height: 58px; border-radius: 50%; background: rgba(255,255,255,0.07); backdrop-filter: blur(15px); border: 1px solid rgba(255,255,255,0.12); display: flex; align-items: center; justify-content: center; transition: all 0.3s; color: rgba(255,255,255,0.4); }
+        .mode-btn.active-mode { background: rgba(255, 204, 0, 0.15); border-color: #ffcc00; color: #ffcc00; }
+        .shutter-outer { width: 82px; height: 82px; border: 4px solid rgba(255,255,255,0.25); border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+        .shutter-inner { width: 66px; height: 66px; background: white; border-radius: 50%; transition: 0.1s; }
+        .shutter-outer:active .shutter-inner { transform: scale(0.8); }
+        .pill-btn { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); padding: 8px 16px; border-radius: 20px; font-size: 10px; font-weight: 700; }
+        .pill-btn.active { background: white; color: black; }
+        #screen-flash { position: absolute; inset: 0; background: white; opacity: 0; pointer-events: none; z-index: 200; }
+        input[type=range] { -webkit-appearance: none; width: 140px; height: 2px; background: rgba(255,255,255,0.2); }
+    </style>
+</head>
+<body>
+
+    <div class="p-6 flex justify-between items-center">
+        <div class="flex gap-2">
+            <button onclick="setRatio('2/3', this)" class="pill-btn">2:3</button>
+            <button onclick="setRatio('4/5', this)" class="pill-btn active">4:5</button>
+        </div>
+        <button id="toggle-grid" onclick="toggleGrid()" class="pill-btn">GRID</button>
+    </div>
+
+    <div class="viewport">
+        <div id="camera-frame" style="aspect-ratio: 4/5;">
+            <div id="grid-ui" class="grid-overlay">
+                <div class="grid-line-h grid-line-v"></div><div class="grid-line-h grid-line-v"></div><div class="grid-line-h"></div>
+                <div class="grid-line-h grid-line-v"></div><div class="grid-line-h grid-line-v"></div><div class="grid-line-h"></div>
+                <div class="grid-line-v"></div><div class="grid-line-v"></div><div></div>
+            </div>
+            <div id="screen-flash"></div>
+            <div id="focus-box"></div>
+            <div id="timer-val" class="text-6xl font-bold absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-0 pointer-events-none z-[100]"></div>
+            <video id="vid" autoplay playsinline muted></video>
+            <canvas id="capture-canvas" class="hidden"></canvas>
+        </div>
+    </div>
+
+    <div class="bottom-nav">
+        <div class="flex flex-col items-center gap-2">
+            <span class="text-[9px] uppercase tracking-[2px] opacity-40">Timer: <span id="timer-label">0</span>s</span>
+            <input type="range" min="0" max="5" value="0" id="timer-slider" oninput="document.getElementById('timer-label').innerText = this.value">
+        </div>
+        <div class="controls-row">
+            <button id="btn-foto" onclick="toggleCam('environment', this)" class="mode-btn active-mode"><span class="text-[8px] font-bold">FOTO</span></button>
+            <div class="shutter-outer" onclick="startCapture()"><div class="shutter-inner"></div></div>
+            <button id="btn-selfie" onclick="toggleCam('user', this)" class="mode-btn"><span class="text-[8px] font-bold">SELFIE</span></button>
+        </div>
+    </div>
+
+    <div id="preview-overlay">
+        <h2 class="mb-4 text-lg font-bold">PREVIEW FOTO</h2>
+        <img id="preview-img" src="" alt="Capture">
+        <div class="flex gap-4 mt-8">
+            <button onclick="closePreview()" class="bg-red-500/20 text-red-500 border border-red-500/50 px-6 py-2 rounded-full font-bold">ULANG</button>
+            <a id="download-link" download="my-photo.png" class="bg-white text-black px-6 py-2 rounded-full font-bold">SIMPAN</a>
+        </div>
+    </div>
+
+    <script>
+        const vid = document.getElementById('vid');
+        const canvas = document.getElementById('capture-canvas');
+        const frame = document.getElementById('camera-frame');
+        const gridUi = document.getElementById('grid-ui');
+        const focusBox = document.getElementById('focus-box');
+        const screenFlash = document.getElementById('screen-flash');
+        const previewOverlay = document.getElementById('preview-overlay');
+        const previewImg = document.getElementById('preview-img');
+        const downloadLink = document.getElementById('download-link');
+        let currentStream = null;
+        let mode = 'environment';
+
+        async function init() {
+            if (currentStream) currentStream.getTracks().forEach(t => t.stop());
+            try {
+                const constraints = { video: { facingMode: mode, width: { ideal: 1280 }, height: { ideal: 1280 } } };
+                currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+                vid.srcObject = currentStream;
+            } catch (e) { alert("Izin kamera ditolak!"); }
+        }
+
+        setInterval(() => { focusBox.classList.remove('focus-active'); void focusBox.offsetWidth; focusBox.classList.add('focus-active'); }, 3000);
+
+        function toggleGrid() {
+            gridUi.style.display = gridUi.style.display === 'grid' ? 'none' : 'grid';
+            document.getElementById('toggle-grid').classList.toggle('bg-yellow-400');
+            document.getElementById('toggle-grid').classList.toggle('text-black');
+        }
+
+        function startCapture() {
+            let sec = parseInt(document.getElementById('timer-slider').value);
+            const display = document.getElementById('timer-val');
+            if (sec === 0) return takePhoto();
+
+            display.style.opacity = "1";
+            display.innerText = sec;
+            let interval = setInterval(() => {
+                sec--;
+                if (sec > 0) display.innerText = sec;
+                else { clearInterval(interval); display.style.opacity = "0"; takePhoto(); }
+            }, 1000);
+        }
+
+        function takePhoto() {
+            // Flash effect
+            screenFlash.style.opacity = "1";
+            setTimeout(() => screenFlash.style.opacity = "0", 100);
+            if (navigator.vibrate) navigator.vibrate(100);
+
+            // Capture logic
+            canvas.width = vid.videoWidth;
+            canvas.height = vid.videoHeight;
+            const ctx = canvas.getContext('2d');
+            
+            // Handle Selfie Mirroring
+            if (mode === 'user') {
+                ctx.translate(canvas.width, 0);
+                ctx.scale(-1, 1);
+            }
+            
+            ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+            
+            const dataUrl = canvas.toDataURL('image/png');
+            previewImg.src = dataUrl;
+            downloadLink.href = dataUrl;
+            previewOverlay.style.display = 'flex';
+        }
+
+        function closePreview() { previewOverlay.style.display = 'none'; }
+        function toggleCam(m, btn) { mode = m; document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active-mode')); btn.classList.add('active-mode'); init(); }
+        function setRatio(r, btn) { frame.style.aspectRatio = r; document.querySelectorAll('.pill-btn').forEach(b => { if(!b.id.includes('grid')) b.classList.remove('active') }); btn.classList.add('active'); }
+
+        init();
+    </script>
+</body>
+</html>
